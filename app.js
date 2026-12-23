@@ -386,6 +386,15 @@
     $('logText').style.display = 'block'; $('logText').value = csv;
     try { await navigator.clipboard.writeText(csv); showAlarm('Skopiowano log do schowka.', 2500); } catch (e) { $('logText').select(); }
   };
+  $('bDbgSave').onclick = async () => {
+    const t = $('dbg').textContent; if (!t) { showAlarm('Brak diagnostyki.', 2500); return; }
+    const name = 'bieznia-diagnostyka-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
+    try {
+      const f = new File([t], name, { type: 'text/plain' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: name }); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(t); showAlarm('Udostępnianie plików niedostępne, skopiowano tekst do schowka.', 4000); } catch (e) { showAlarm('Nie udało się zapisać ani skopiować.', 3000); }
+  };
   $('bDbg').onclick = async () => { const t = $('dbg').textContent; try { await navigator.clipboard.writeText(t); showAlarm('Skopiowano diagnostykę.', 2500); } catch (e) { showAlarm('Nie udało się skopiować, zaznacz tekst ręcznie.', 3000); } };
   dbg('aplikacja ' + VERSION + ', przeglądarka: ' + navigator.userAgent);
   showLogInfo();
