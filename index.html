@@ -37,7 +37,7 @@
 </style>
 </head>
 <body>
-<h1>Bieżnia FTMS <small>v5</small> <span id="conn" class="pill">rozłączono</span></h1>
+<h1>Bieżnia FTMS <small>v6</small> <span id="conn" class="pill">rozłączono</span></h1>
 <div id="alarm" hidden></div>
 
 <section>
@@ -95,6 +95,7 @@
   <h2>Limity</h2>
   <div>Maks. prędkość <input id="limS" type="number" step="0.5" min="1" max="20"> km/h &nbsp; Maks. nachylenie <input id="limI" type="number" step="0.5" min="0" max="15"> %</div>
   <div class="row"><button id="bLim">Zapisz limity</button></div>
+  <div>Prędkość wysyłana do bieżni: <select id="speedMode"><option value="mph">korekta mph (domyślnie)</option><option value="raw">bez korekty</option></select></div>
   <small>Domyślnie 15 km/h i 13%. Bieżnia: do 20 km/h i 15%. Program przekraczający limity nie wystartuje. Limity zmieniasz tylko tutaj.</small>
 </section>
 
@@ -113,7 +114,7 @@
 
 <div id="stopbar"><button id="bStop">STOP TAŚMY</button></div>
 
-<script src="core.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="core.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

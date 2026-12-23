@@ -11,7 +11,7 @@
   const S = {
     transport: null, connected: false, sim: false,
     limits: Object.assign({}, C.DEFAULT_LIMITS),
-    speedScale: 1 / 1.609, // bieżnia wykonuje 1,6x wysłanej prędkości (log 23.12: 5->8, 4->6,4, 3->4,8)
+    speedMode: 'mph', // bieżnia traktuje wysłaną liczbę jako mph w krokach 0,1 (log 23.12), 'raw' = bez korekty
     prog: null,
     run: null,               // {t0, offset, lastIdx, timer}
     last: {},                // ostatnie dane z bieżni
@@ -19,13 +19,13 @@
     log: [], audio: null, wake: null, queue: Promise.resolve(), beltRunning: false,
   };
   try {
-    const sc = parseFloat(localStorage.getItem('speedScale')); if (sc > 0.3 && sc < 1.5) S.speedScale = sc;
+    if (localStorage.getItem('speedMode') === 'raw') S.speedMode = 'raw';
     const l = JSON.parse(localStorage.getItem('limits') || 'null');
     if (l && l.maxSpeed && l.maxIncline) S.limits = { maxSpeed: Math.min(l.maxSpeed, C.DEVICE_MAX.speed), maxIncline: Math.min(l.maxIncline, C.DEVICE_MAX.incline) };
   } catch (e) {}
 
   // ---------- diagnostyka ----------
-  const VERSION = 'v2';
+  const VERSION = 'v6';
   function describe(e) {
     if (e === undefined || e === null) return 'nieznany błąd (brak szczegółów)';
     if (typeof e === 'string') return e;
@@ -147,7 +147,7 @@
     self.reconnect = async function () {};
     self.write = function (bytes) {
       const op = bytes[0];
-      if (op === 0x07) started = true;
+      if (op === 0x07) { started = true; tgtS = 0.8; }
       if (op === 0x08) { started = false; tgtS = 0; }
       if (op === 0x02) tgtS = (bytes[1] | (bytes[2] << 8)) / 100;
       if (op === 0x03) { let v = bytes[1] | (bytes[2] << 8); if (v > 0x7fff) v -= 0x10000; tgtI = v / 10; }
@@ -166,14 +166,30 @@
     S.applyChain = (S.applyChain || Promise.resolve()).then(() => applyTargetNow(speed, incl)).catch(() => {});
     return S.applyChain;
   }
+  // prędkość wysyłana do bieżni: tryb mph = cel w km/h przeliczony na mph, zaokrąglony do 0,1 (rozdzielczość bieżni)
+  function devSpeed(kmh) {
+    if (S.speedMode === 'raw') return Math.max(kmh, 0.8);
+    return Math.max(Math.round(kmh / 1.609344 * 10) / 10, 0.5);
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // Start z ponowieniem: pierwszy Start może tylko wybudzić bieżnię (hipoteza użytkownika)
+  async function startBelt() {
+    for (let i = 1; i <= 3; i++) {
+      await cmd(C.cmdRequestControl()); await cmd(C.cmdStart());
+      for (let w = 0; w < 12; w++) { await sleep(500); if (S.last.speed > 0) { dbg('pas ruszył po Start nr ' + i); return true; } }
+      dbg('pas nie ruszył po Start nr ' + i);
+    }
+    showAlarm('Bieżnia nie wystartowała po 3 próbach. Uruchom pas przyciskiem na konsoli.', 8000);
+    return false;
+  }
   async function applyTargetNow(speed, incl) {
     speed = Math.min(Math.max(speed, 0), S.limits.maxSpeed);
     incl = Math.min(Math.max(incl, 0), S.limits.maxIncline);
     S.target = { speed, incl };
     $('vTarget').textContent = `cel: ${speed.toFixed(1)} km/h, ${incl.toFixed(1)}%`;
     if (speed === 0) { S.beltRunning = false; return cmd(C.cmdStop()); }
-    if (!S.beltRunning) { await cmd(C.cmdRequestControl()); await cmd(C.cmdStart()); S.beltRunning = true; }
-    const rs = await cmd(C.cmdSpeed(Math.max(speed * S.speedScale, 0.8)));
+    if (!S.beltRunning) { await startBelt(); S.beltRunning = true; }
+    const rs = await cmd(C.cmdSpeed(devSpeed(speed)));
     const ri = await cmd(C.cmdIncline(incl));
     if (!rs.ok || !ri.ok) showAlarm(`Bieżnia odrzuciła komendę: prędkość ${rs.text}, nachylenie ${ri.text}`, 4000);
     return ri;
@@ -240,7 +256,7 @@
       try {
         await S.transport.reconnect();
         S.connected = true; S.transport.onData = onData; setConn('połączono (wznowiono)', 'ok'); hideAlarm();
-        if (S.run && S.target.speed) { S.beltRunning = true; await cmd(C.cmdRequestControl()); await cmd(C.cmdSpeed(Math.max(S.target.speed * S.speedScale, 0.8))); await cmd(C.cmdIncline(S.target.incl)); }
+        if (S.run && S.target.speed) { S.beltRunning = true; await cmd(C.cmdRequestControl()); await cmd(C.cmdSpeed(devSpeed(S.target.speed))); await cmd(C.cmdIncline(S.target.incl)); }
         break;
       } catch (e) {}
     }
@@ -386,6 +402,8 @@
     $('logText').style.display = 'block'; $('logText').value = csv;
     try { await navigator.clipboard.writeText(csv); showAlarm('Skopiowano log do schowka.', 2500); } catch (e) { $('logText').select(); }
   };
+  $('speedMode').value = S.speedMode;
+  $('speedMode').onchange = () => { S.speedMode = $('speedMode').value; try { localStorage.setItem('speedMode', S.speedMode); } catch (e) {} showAlarm('Zapisano tryb prędkości: ' + S.speedMode, 2500); };
   $('bDbgSave').onclick = async () => {
     const t = $('dbg').textContent; if (!t) { showAlarm('Brak diagnostyki.', 2500); return; }
     const name = 'bieznia-diagnostyka-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
