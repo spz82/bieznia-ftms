@@ -25,7 +25,7 @@
   } catch (e) {}
 
   // ---------- diagnostyka ----------
-  const VERSION = 'v6';
+  const VERSION = 'v7';
   function describe(e) {
     if (e === undefined || e === null) return 'nieznany błąd (brak szczegółów)';
     if (typeof e === 'string') return e;
@@ -307,6 +307,16 @@
     $('bStart').disabled = true; S.starting = true; S.cancelStart = false;
     for (let i = COUNTDOWN_START; i > 0; i--) {
       $('cnt').textContent = `Start za ${i} s: stań na bokach taśmy`; beep(i === 1 ? 1200 : 800, 200);
+      await new Promise(r => setTimeout(r, 1000));
+      if (!S.connected || S.cancelStart) { S.starting = false; $('cnt').textContent = S.cancelStart ? 'STOP' : ''; updateStartEnabled(); return; }
+    }
+    // najpierw uruchom taśmę (wybudzenie + odliczanie 3-2-1 bieżni), dopiero potem rusza czas programu
+    $('cnt').textContent = 'Taśma startuje… (wybudzenie i odliczanie bieżni)';
+    const started = await startBelt();
+    if (!started || S.cancelStart || !S.connected) { S.starting = false; $('cnt').textContent = S.cancelStart ? 'STOP' : 'Taśma nie wystartowała'; updateStartEnabled(); return; }
+    S.beltRunning = true;
+    for (let i = 4; i > 0; i--) {
+      $('cnt').textContent = `Taśma jedzie 0,8 km/h: wejdź na nią, program za ${i} s`; beep(i === 1 ? 1200 : 800, 150);
       await new Promise(r => setTimeout(r, 1000));
       if (!S.connected || S.cancelStart) { S.starting = false; $('cnt').textContent = S.cancelStart ? 'STOP' : ''; updateStartEnabled(); return; }
     }
