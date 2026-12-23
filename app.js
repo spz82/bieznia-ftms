@@ -1,0 +1,336 @@
+/* Sterownik bieżni FTMS (Web Bluetooth, Bluefy na iPhonie / Chrome). Logika w core.js. */
+(function () {
+  'use strict';
+  const C = window.Core;
+  const FTMS = 0x1826, CP = 0x2ad9, TM_DATA = 0x2acd;
+  const COUNTDOWN_START = 5;     // s przed startem programu
+  const END_SPEED = 3.0;         // km/h po końcu programu
+  const $ = id => document.getElementById(id);
+
+  // ---------- stan ----------
+  const S = {
+    transport: null, connected: false, sim: false,
+    limits: Object.assign({}, C.DEFAULT_LIMITS),
+    prog: null,
+    run: null,               // {t0, offset, lastIdx, timer}
+    last: {},                // ostatnie dane z bieżni
+    target: { speed: null, incl: null },
+    log: [], audio: null, wake: null, queue: Promise.resolve(), beltRunning: false,
+  };
+  try {
+    const l = JSON.parse(localStorage.getItem('limits') || 'null');
+    if (l && l.maxSpeed && l.maxIncline) S.limits = { maxSpeed: Math.min(l.maxSpeed, C.DEVICE_MAX.speed), maxIncline: Math.min(l.maxIncline, C.DEVICE_MAX.incline) };
+  } catch (e) {}
+
+  // ---------- dźwięk ----------
+  function beep(freq, ms) {
+    try {
+      if (!S.audio) return;
+      const o = S.audio.createOscillator(), g = S.audio.createGain();
+      o.frequency.value = freq; g.gain.value = 0.25;
+      o.connect(g); g.connect(S.audio.destination);
+      o.start(); o.stop(S.audio.currentTime + ms / 1000);
+    } catch (e) {}
+  }
+  function initAudio() {
+    if (!S.audio) { const A = window.AudioContext || window.webkitAudioContext; if (A) S.audio = new A(); }
+    if (S.audio && S.audio.state === 'suspended') S.audio.resume();
+  }
+  async function wakeLock() {
+    try { if (navigator.wakeLock) S.wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.run) wakeLock(); });
+
+  // ---------- transport: BLE ----------
+  function BleTransport() {
+    const self = { dev: null, cp: null, pending: null, onData: null, onDisc: null, name: '' };
+    function handleCP(ev) {
+      const b = new Uint8Array(ev.target.value.buffer);
+      const r = C.parseControlResponse(b);
+      if (r && self.pending && self.pending.op === r.op) { const p = self.pending; self.pending = null; clearTimeout(p.to); p.resolve(r); }
+    }
+    function handleData(ev) { if (self.onData) self.onData(C.parseTreadmillData(new Uint8Array(ev.target.value.buffer))); }
+    async function attach() {
+      const server = await self.dev.gatt.connect();
+      const svc = await server.getPrimaryService(FTMS);
+      self.cp = await svc.getCharacteristic(CP);
+      const data = await svc.getCharacteristic(TM_DATA);
+      self.cp.addEventListener('characteristicvaluechanged', handleCP);
+      data.addEventListener('characteristicvaluechanged', handleData);
+      await self.cp.startNotifications();
+      await data.startNotifications();
+    }
+    self.connect = async function () {
+      self.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [FTMS] });
+      self.name = self.dev.name || 'bieżnia';
+      self.dev.addEventListener('gattserverdisconnected', () => { if (self.onDisc) self.onDisc(); });
+      await attach();
+    };
+    self.reconnect = async function () { await attach(); };
+    self.write = function (bytes, wait) {
+      const buf = Uint8Array.from(bytes);
+      const send = () => (self.cp.writeValueWithResponse ? self.cp.writeValueWithResponse(buf) : self.cp.writeValue(buf));
+      if (wait === false) { send().catch(() => {}); return Promise.resolve({ ok: true, text: 'wysłano' }); }
+      return new Promise((resolve) => {
+        const to = setTimeout(() => { if (self.pending && self.pending.op === bytes[0]) self.pending = null; resolve({ ok: false, text: 'brak odpowiedzi bieżni' }); }, 3000);
+        self.pending = { op: bytes[0], resolve, to };
+        send().catch(err => { clearTimeout(to); self.pending = null; resolve({ ok: false, text: 'błąd zapisu: ' + err.message }); });
+      });
+    };
+    self.disconnect = function () { try { if (self.dev && self.dev.gatt.connected) self.dev.gatt.disconnect(); } catch (e) {} };
+    return self;
+  }
+
+  // ---------- transport: symulator (bez bieżni) ----------
+  function SimTransport() {
+    const self = { onData: null, onDisc: null, name: 'SYMULACJA' };
+    let speed = 0, incl = 0, tgtS = 0, tgtI = 0, dist = 0, started = false, timer = null, el = 0;
+    self.connect = async function () {
+      timer = setInterval(() => {
+        const dv = tgtS - speed; speed += Math.max(-0.5, Math.min(0.5, dv)); if (!started) speed = 0;
+        const di = tgtI - incl; incl += Math.max(-0.5, Math.min(0.5, di));
+        if (started) { dist += speed / 3.6; el++; }
+        if (self.onData) self.onData({ speed: Math.round(speed * 10) / 10, incline: Math.round(incl * 10) / 10, distance: Math.round(dist), elapsed: el });
+      }, 1000);
+    };
+    self.reconnect = async function () {};
+    self.write = function (bytes) {
+      const op = bytes[0];
+      if (op === 0x07) started = true;
+      if (op === 0x08) { started = false; tgtS = 0; }
+      if (op === 0x02) tgtS = (bytes[1] | (bytes[2] << 8)) / 100;
+      if (op === 0x03) { let v = bytes[1] | (bytes[2] << 8); if (v > 0x7fff) v -= 0x10000; tgtI = v / 10; }
+      return Promise.resolve({ ok: true, text: 'sukces (symulacja)', op });
+    };
+    self.disconnect = function () { clearInterval(timer); };
+    return self;
+  }
+
+  // ---------- komendy (kolejka; STOP omija kolejkę) ----------
+  function cmd(bytes) {
+    S.queue = S.queue.then(() => S.transport.write(bytes)).catch(() => ({ ok: false, text: 'błąd' }));
+    return S.queue;
+  }
+  function applyTarget(speed, incl) {
+    S.applyChain = (S.applyChain || Promise.resolve()).then(() => applyTargetNow(speed, incl)).catch(() => {});
+    return S.applyChain;
+  }
+  async function applyTargetNow(speed, incl) {
+    speed = Math.min(Math.max(speed, 0), S.limits.maxSpeed);
+    incl = Math.min(Math.max(incl, 0), S.limits.maxIncline);
+    S.target = { speed, incl };
+    $('vTarget').textContent = `cel: ${speed.toFixed(1)} km/h, ${incl.toFixed(1)}%`;
+    if (speed === 0) { S.beltRunning = false; return cmd(C.cmdStop()); }
+    if (!S.beltRunning) { await cmd(C.cmdRequestControl()); await cmd(C.cmdStart()); S.beltRunning = true; }
+    const rs = await cmd(C.cmdSpeed(Math.max(speed, 0.8)));
+    const ri = await cmd(C.cmdIncline(incl));
+    if (!rs.ok || !ri.ok) showAlarm(`Bieżnia odrzuciła komendę: prędkość ${rs.text}, nachylenie ${ri.text}`, 4000);
+    return ri;
+  }
+  async function hardStop() {
+    stopRun(false);
+    S.beltRunning = false;
+    $('cnt').textContent = 'STOP';
+    if (S.transport) { try { await S.transport.write(C.cmdStop(), false); } catch (e) {} }
+  }
+
+  // ---------- UI helpers ----------
+  function setConn(txt, cls) { const e = $('conn'); e.textContent = txt; e.className = 'pill ' + (cls || ''); }
+  let alarmTimer = null;
+  function showAlarm(msg, autoHideMs) {
+    const a = $('alarm'); a.textContent = msg; a.hidden = false;
+    if (alarmTimer) clearTimeout(alarmTimer);
+    if (autoHideMs) alarmTimer = setTimeout(() => { a.hidden = true; }, autoHideMs);
+  }
+  function hideAlarm() { $('alarm').hidden = true; }
+  function onData(d) {
+    Object.assign(S.last, d);
+    if (d.speed !== undefined) { $('vSpeed').textContent = d.speed.toFixed(1); $('vPace').textContent = d.speed > 0 ? C.kmhToPace(d.speed) + ' /km' : ' '; }
+    if (d.incline !== undefined) $('vIncl').textContent = d.incline.toFixed(1) + '%';
+    if (d.distance !== undefined) $('vDist').textContent = (d.distance / 1000).toFixed(2) + ' km';
+  }
+
+  // ---------- połączenie ----------
+  function afterConnected(label, cls) {
+    S.connected = true; S.transport.onData = onData; S.transport.onDisc = onDisconnected;
+    setConn(label, cls); $('bDisc').disabled = false; $('bConnect').disabled = true; $('bSim').disabled = true;
+    updateStartEnabled();
+  }
+  $('bConnect').onclick = async () => {
+    initAudio();
+    if (!navigator.bluetooth) { showAlarm('Ta przeglądarka nie obsługuje Web Bluetooth. Użyj Bluefy (iPhone) lub Chrome.', 8000); return; }
+    S.sim = false; S.transport = BleTransport();
+    try { setConn('łączenie…'); await S.transport.connect(); afterConnected('połączono: ' + S.transport.name, 'ok'); }
+    catch (e) { setConn('rozłączono'); showAlarm('Nie udało się połączyć: ' + e.message, 8000); }
+  };
+  $('bSim').onclick = async () => {
+    initAudio(); S.sim = true; S.transport = SimTransport(); await S.transport.connect();
+    afterConnected('SYMULACJA (bez bieżni)', 'sim');
+  };
+  $('bDisc').onclick = async () => {
+    await hardStop();
+    S.connected = false;
+    if (S.transport) S.transport.disconnect(); S.transport = null; setConn('rozłączono'); $('bDisc').disabled = true; $('bConnect').disabled = false; $('bSim').disabled = false; updateStartEnabled();
+  };
+  let reconnecting = false;
+  async function onDisconnected() {
+    if (!S.connected || S.sim) return;
+    S.connected = false; setConn('ROZŁĄCZONO', 'bad');
+    const running = !!S.run;
+    showAlarm('ROZŁĄCZONO z bieżnią' + (running ? ' W TRAKCIE PROGRAMU. Taśma pewnie dalej jedzie: zatrzymaj ją ręcznie na bieżni.' : '.'));
+    if (running) alarmLoop();
+    if (reconnecting) return; reconnecting = true;
+    for (let i = 0; i < 60 && !S.connected && S.transport; i++) {
+      await new Promise(r => setTimeout(r, 3000));
+      try {
+        await S.transport.reconnect();
+        S.connected = true; S.transport.onData = onData; setConn('połączono (wznowiono)', 'ok'); hideAlarm();
+        if (S.run && S.target.speed) { S.beltRunning = true; await cmd(C.cmdRequestControl()); await cmd(C.cmdSpeed(Math.max(S.target.speed, 0.8))); await cmd(C.cmdIncline(S.target.incl)); }
+        break;
+      } catch (e) {}
+    }
+    reconnecting = false;
+  }
+  function alarmLoop() { if (!S.connected && S.run) { beep(1000, 400); setTimeout(alarmLoop, 1000); } }
+
+  // ---------- program ----------
+  function renderProgram() {
+    const p = S.prog; const sum = $('progSum');
+    if (!p) { sum.innerHTML = ''; return; }
+    let html = `<div style="margin:8px 0"><b>${esc(p.name)}</b> · ${p.steps.length} kroków · ${C.fmtTime(p.total)}</div><table><tr><th>#</th><th>krok</th><th>czas</th><th>km/h</th><th>tempo</th><th>nach.</th></tr>`;
+    p.steps.forEach(s => { html += `<tr id="st${s.idx}"><td>${s.idx + 1}</td><td>${esc(s.label)}${s.rounds ? ` ${s.round}/${s.rounds}` : ''}</td><td>${C.fmtTime(s.dur)}</td><td>${s.speed.toFixed(1)}</td><td>${C.kmhToPace(s.speed)}</td><td>${s.incl.toFixed(1)}%</td></tr>`; });
+    sum.innerHTML = html + '</table>';
+  }
+  const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  function checkProgram() {
+    const p = C.parseProgram($('progText').value);
+    $('progErr').textContent = ''; $('progWarn').textContent = '';
+    S.prog = null;
+    if (p.errors.length) { $('progErr').textContent = p.errors.join('\n'); renderProgram(); updateStartEnabled(); return; }
+    const v = C.validateProgram(p, S.limits);
+    if (v.length) { $('progErr').textContent = 'Program przekracza limity:\n' + v.join('\n'); renderProgram(); S.prog = null; updateStartEnabled(); return; }
+    S.prog = p; $('vTotal').textContent = 'z ' + C.fmtTime(p.total);
+    try { localStorage.setItem('lastProgram', $('progText').value); } catch (e) {}
+    renderProgram(); updateStartEnabled();
+  }
+  $('bParse').onclick = checkProgram;
+  $('bFile').onclick = () => $('file').click();
+  $('file').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; $('progText').value = await f.text(); checkProgram(); e.target.value = ''; };
+  try { const lp = localStorage.getItem('lastProgram'); if (lp) { $('progText').value = lp; } } catch (e) {}
+  function updateStartEnabled() { $('bStart').disabled = !(S.connected && S.prog && !S.run); }
+
+  $('bM1').onclick = () => { if (S.run) S.run.offset -= 1; };
+  $('bP1').onclick = () => { if (S.run) S.run.offset += 1; };
+
+  async function logRow(t, st) {
+    S.log.push({ t: Math.round(t), tSpeed: S.target.speed, tIncl: S.target.incl, step: st ? st.idx + 1 : '', speed: S.last.speed, incline: S.last.incline, distance: S.last.distance, hr: S.last.hr });
+    if (S.log.length % 15 === 0) saveLog();
+  }
+  function saveLog() { try { localStorage.setItem('lastLog', C.toCSV(S.log)); } catch (e) {} showLogInfo(); }
+  function showLogInfo() { $('logInfo').textContent = S.log.length ? `bieżący log: ${S.log.length} s` : (localStorage.getItem('lastLog') ? 'zapisany log z poprzedniego treningu' : 'brak danych'); }
+
+  $('bStart').onclick = async () => {
+    if (!S.connected || !S.prog || S.run) return;
+    initAudio(); wakeLock();
+    S.log = []; hideAlarm();
+    $('bStart').disabled = true; S.starting = true; S.cancelStart = false;
+    for (let i = COUNTDOWN_START; i > 0; i--) {
+      $('cnt').textContent = `Start za ${i} s: stań na bokach taśmy`; beep(i === 1 ? 1200 : 800, 200);
+      await new Promise(r => setTimeout(r, 1000));
+      if (!S.connected || S.cancelStart) { S.starting = false; $('cnt').textContent = S.cancelStart ? 'STOP' : ''; updateStartEnabled(); return; }
+    }
+    S.starting = false;
+    $('cnt').textContent = '';
+    S.run = { t0: performance.now(), offset: 0, lastIdx: -1, lastSec: -1, ended: false };
+    beep(1400, 500);
+    S.run.timer = setInterval(tick, 250);
+    tick();
+    updateStartEnabled();
+  };
+
+  async function tick() {
+    const r = S.run; if (!r) return;
+    const t = (performance.now() - r.t0) / 1000 + r.offset;
+    const tt = Math.max(0, t);
+    const st = C.stepAt(S.prog, tt);
+    $('vTime').textContent = C.fmtTime(tt);
+    if (st.done) {
+      if (!r.ended) {
+        r.ended = true; beep(1400, 800);
+        $('vStep').textContent = `KONIEC programu: taśma 3 km/h, zatrzymaj przyciskiem STOP`;
+        $('cnt').textContent = 'KONIEC PROGRAMU';
+        applyTarget(END_SPEED, 0);
+        saveLog();
+      }
+      return;
+    }
+    // zmiana kroku
+    if (st.idx !== r.lastIdx) {
+      r.lastIdx = st.idx;
+      applyTarget(st.step.speed, st.step.incl);
+      document.querySelectorAll('#progSum tr.cur').forEach(e => e.classList.remove('cur'));
+      const row = $('st' + st.idx); if (row) { row.classList.add('cur'); if (row.scrollIntoView) row.scrollIntoView({ block: 'nearest' }); }
+    }
+    $('vStep').textContent = `Krok ${st.idx + 1}/${S.prog.steps.length}: ${st.step.label}${st.step.rounds ? ` ${st.step.round}/${st.step.rounds}` : ''} · zostało ${C.fmtTime(st.remaining)}` + (st.next ? ` · potem ${st.next.label} ${st.next.speed.toFixed(1)} km/h ${st.next.incl.toFixed(1)}%` : ' · ostatni krok');
+    // odliczanie przed zmianą kroku
+    const rem = Math.ceil(st.remaining);
+    if (st.next && rem <= 5 && rem >= 1) { $('cnt').textContent = `za ${rem} s: ${st.next.label} ${st.next.speed.toFixed(1)} km/h, ${st.next.incl.toFixed(1)}%`; if (Math.floor(tt) !== r.lastSec) beep(rem === 1 ? 1200 : 700, 150); }
+    else if (!st.next && rem <= 5 && rem >= 1) { $('cnt').textContent = `koniec za ${rem} s`; if (Math.floor(tt) !== r.lastSec) beep(900, 150); }
+    else $('cnt').textContent = '';
+    if (Math.floor(tt) !== r.lastSec) { r.lastSec = Math.floor(tt); logRow(tt, st.step); }
+  }
+  function stopRun(keepLog) {
+    if (S.starting) S.cancelStart = true;
+    if (S.run) { clearInterval(S.run.timer); S.run = null; }
+    if (S.wake) { try { S.wake.release(); } catch (e) {} S.wake = null; }
+    if (!keepLog) saveLog();
+    updateStartEnabled();
+  }
+  $('bStop').onclick = () => { hardStop(); };
+
+  // ---------- ręcznie ----------
+  document.querySelectorAll('button[data-s]').forEach(b => b.onclick = () => {
+    if (!S.connected) return;
+    const base = S.target.speed != null ? S.target.speed : (S.last.speed || 0);
+    const baseI = S.target.incl != null ? S.target.incl : (S.last.incline || 0);
+    applyTarget(Math.round((base + parseFloat(b.dataset.s)) * 10) / 10, baseI);
+  });
+  document.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => {
+    if (!S.connected) return;
+    const base = S.target.speed != null ? S.target.speed : (S.last.speed || 0);
+    const baseI = S.target.incl != null ? S.target.incl : (S.last.incline || 0);
+    applyTarget(base, Math.round((baseI + parseFloat(b.dataset.i)) * 10) / 10);
+  });
+  $('bManStart').onclick = () => { if (S.connected) { initAudio(); applyTarget(3.0, S.target.incl || 0); } };
+
+  // ---------- limity ----------
+  $('limS').value = S.limits.maxSpeed; $('limI').value = S.limits.maxIncline;
+  $('bLim').onclick = () => {
+    const s = parseFloat($('limS').value), i = parseFloat($('limI').value);
+    if (!(s >= 1 && s <= C.DEVICE_MAX.speed) || !(i >= 0 && i <= C.DEVICE_MAX.incline)) { showAlarm(`Limity poza zakresem bieżni (1–${C.DEVICE_MAX.speed} km/h, 0–${C.DEVICE_MAX.incline}%).`, 5000); return; }
+    if ((s > C.DEFAULT_LIMITS.maxSpeed || i > C.DEFAULT_LIMITS.maxIncline) && !confirm(`Podnosisz limity powyżej domyślnych (${C.DEFAULT_LIMITS.maxSpeed} km/h, ${C.DEFAULT_LIMITS.maxIncline}%). Na pewno?`)) return;
+    S.limits = { maxSpeed: s, maxIncline: i };
+    try { localStorage.setItem('limits', JSON.stringify(S.limits)); } catch (e) {}
+    showAlarm('Zapisano limity.', 2500);
+    if ($('progText').value) checkProgram();
+  };
+
+  // ---------- log ----------
+  function currentCSV() { return S.log.length ? C.toCSV(S.log) : (localStorage.getItem('lastLog') || ''); }
+  $('bShare').onclick = async () => {
+    const csv = currentCSV(); if (!csv) { showAlarm('Brak logu.', 2500); return; }
+    const name = 'bieznia-log-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
+    try {
+      const f = new File([csv], name, { type: 'text/csv' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: name }); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    $('logText').style.display = 'block'; $('logText').value = csv; showAlarm('Udostępnianie plików niedostępne: skopiuj tekst poniżej.', 5000);
+  };
+  $('bCopy').onclick = async () => {
+    const csv = currentCSV(); if (!csv) return;
+    $('logText').style.display = 'block'; $('logText').value = csv;
+    try { await navigator.clipboard.writeText(csv); showAlarm('Skopiowano log do schowka.', 2500); } catch (e) { $('logText').select(); }
+  };
+  showLogInfo();
+  window.__S = S; // do testów
+})();
