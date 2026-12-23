@@ -33,7 +33,7 @@
   }
   function dbg(msg) {
     const el = document.getElementById('dbg');
-    const line = new Date().toLocaleTimeString() + ' ' + msg;
+    const d = new Date(); const line = d.toLocaleTimeString() + '.' + String(d.getMilliseconds()).padStart(3, '0') + ' ' + msg;
     if (el) { el.textContent += line + '\n'; el.scrollTop = el.scrollHeight; }
   }
   window.addEventListener('error', ev => dbg('BŁĄD JS: ' + ev.message));
@@ -64,9 +64,18 @@
     function handleCP(ev) {
       const b = new Uint8Array(ev.target.value.buffer);
       const r = C.parseControlResponse(b);
+      dbg('RX CP ' + C.hex(b) + (r ? ' (op ' + r.op + ': ' + r.text + ')' : ''));
       if (r && self.pending && self.pending.op === r.op) { const p = self.pending; self.pending = null; clearTimeout(p.to); p.resolve(r); }
     }
-    function handleData(ev) { if (self.onData) self.onData(C.parseTreadmillData(new Uint8Array(ev.target.value.buffer))); }
+    let nData = 0, lastRaw = '';
+    function handleData(ev) {
+      const b = new Uint8Array(ev.target.value.buffer);
+      const parsed = C.parseTreadmillData(b);
+      const raw = C.hex(b); nData++;
+      if (raw !== lastRaw && (nData <= 5 || nData % 10 === 0 || !lastRaw || raw.slice(6) !== lastRaw.slice(6))) dbg('RX DATA ' + raw + ' -> ' + JSON.stringify(parsed));
+      lastRaw = raw;
+      if (self.onData) self.onData(parsed);
+    }
     const UUID = n => '0000' + n.toString(16).padStart(4, '0') + '-0000-1000-8000-00805f9b34fb';
     async function stage(name, fn) {
       dbg('etap: ' + name);
@@ -108,10 +117,11 @@
     self.reconnect = async function () { await attach(); };
     self.write = function (bytes, wait) {
       const buf = Uint8Array.from(bytes);
+      dbg('TX ' + C.hex(buf) + (wait === false ? ' (bez czekania)' : ''));
       const send = () => (self.cp.writeValueWithResponse ? self.cp.writeValueWithResponse(buf) : self.cp.writeValue(buf));
       if (wait === false) { send().catch(() => {}); return Promise.resolve({ ok: true, text: 'wysłano' }); }
       return new Promise((resolve) => {
-        const to = setTimeout(() => { if (self.pending && self.pending.op === bytes[0]) self.pending = null; resolve({ ok: false, text: 'brak odpowiedzi bieżni' }); }, 3000);
+        const to = setTimeout(() => { if (self.pending && self.pending.op === bytes[0]) self.pending = null; dbg('BRAK ODPOWIEDZI na op ' + bytes[0]); resolve({ ok: false, text: 'brak odpowiedzi bieżni' }); }, 3000);
         self.pending = { op: bytes[0], resolve, to };
         send().catch(err => { clearTimeout(to); self.pending = null; resolve({ ok: false, text: 'błąd zapisu: ' + err.message }); });
       });
