@@ -11,6 +11,7 @@
   const S = {
     transport: null, connected: false, sim: false,
     limits: Object.assign({}, C.DEFAULT_LIMITS),
+    speedScale: 1 / 1.609, // bieżnia wykonuje 1,6x wysłanej prędkości (log 23.12: 5->8, 4->6,4, 3->4,8)
     prog: null,
     run: null,               // {t0, offset, lastIdx, timer}
     last: {},                // ostatnie dane z bieżni
@@ -18,6 +19,7 @@
     log: [], audio: null, wake: null, queue: Promise.resolve(), beltRunning: false,
   };
   try {
+    const sc = parseFloat(localStorage.getItem('speedScale')); if (sc > 0.3 && sc < 1.5) S.speedScale = sc;
     const l = JSON.parse(localStorage.getItem('limits') || 'null');
     if (l && l.maxSpeed && l.maxIncline) S.limits = { maxSpeed: Math.min(l.maxSpeed, C.DEVICE_MAX.speed), maxIncline: Math.min(l.maxIncline, C.DEVICE_MAX.incline) };
   } catch (e) {}
@@ -171,7 +173,7 @@
     $('vTarget').textContent = `cel: ${speed.toFixed(1)} km/h, ${incl.toFixed(1)}%`;
     if (speed === 0) { S.beltRunning = false; return cmd(C.cmdStop()); }
     if (!S.beltRunning) { await cmd(C.cmdRequestControl()); await cmd(C.cmdStart()); S.beltRunning = true; }
-    const rs = await cmd(C.cmdSpeed(Math.max(speed, 0.8)));
+    const rs = await cmd(C.cmdSpeed(Math.max(speed * S.speedScale, 0.8)));
     const ri = await cmd(C.cmdIncline(incl));
     if (!rs.ok || !ri.ok) showAlarm(`Bieżnia odrzuciła komendę: prędkość ${rs.text}, nachylenie ${ri.text}`, 4000);
     return ri;
@@ -194,6 +196,10 @@
   function hideAlarm() { $('alarm').hidden = true; }
   function onData(d) {
     Object.assign(S.last, d);
+    if (d.speed !== undefined && S.target.speed && S.beltRunning && d.speed > 0.5) {
+      S.dev = Math.abs(d.speed - S.target.speed) > 0.4 ? (S.dev || 0) + 1 : 0;
+      if (S.dev === 12) showAlarm(`Uwaga: bieżnia jedzie ${d.speed.toFixed(1)} km/h, cel ${S.target.speed.toFixed(1)} km/h`, 6000);
+    }
     if (d.speed !== undefined) { $('vSpeed').textContent = d.speed.toFixed(1); $('vPace').textContent = d.speed > 0 ? C.kmhToPace(d.speed) + ' /km' : ' '; }
     if (d.incline !== undefined) $('vIncl').textContent = d.incline.toFixed(1) + '%';
     if (d.distance !== undefined) $('vDist').textContent = (d.distance / 1000).toFixed(2) + ' km';
@@ -234,7 +240,7 @@
       try {
         await S.transport.reconnect();
         S.connected = true; S.transport.onData = onData; setConn('połączono (wznowiono)', 'ok'); hideAlarm();
-        if (S.run && S.target.speed) { S.beltRunning = true; await cmd(C.cmdRequestControl()); await cmd(C.cmdSpeed(Math.max(S.target.speed, 0.8))); await cmd(C.cmdIncline(S.target.incl)); }
+        if (S.run && S.target.speed) { S.beltRunning = true; await cmd(C.cmdRequestControl()); await cmd(C.cmdSpeed(Math.max(S.target.speed * S.speedScale, 0.8))); await cmd(C.cmdIncline(S.target.incl)); }
         break;
       } catch (e) {}
     }
