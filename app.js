@@ -22,6 +22,23 @@
     if (l && l.maxSpeed && l.maxIncline) S.limits = { maxSpeed: Math.min(l.maxSpeed, C.DEVICE_MAX.speed), maxIncline: Math.min(l.maxIncline, C.DEVICE_MAX.incline) };
   } catch (e) {}
 
+  // ---------- diagnostyka ----------
+  const VERSION = 'v2';
+  function describe(e) {
+    if (e === undefined || e === null) return 'nieznany błąd (brak szczegółów)';
+    if (typeof e === 'string') return e;
+    const parts = [e.name, e.message, e.code !== undefined ? 'kod ' + e.code : ''].filter(Boolean);
+    if (parts.length) return parts.join(': ');
+    try { return JSON.stringify(e); } catch (x) { return String(e); }
+  }
+  function dbg(msg) {
+    const el = document.getElementById('dbg');
+    const line = new Date().toLocaleTimeString() + ' ' + msg;
+    if (el) { el.textContent += line + '\n'; el.scrollTop = el.scrollHeight; }
+  }
+  window.addEventListener('error', ev => dbg('BŁĄD JS: ' + ev.message));
+  window.addEventListener('unhandledrejection', ev => dbg('ODRZUCONA OBIETNICA: ' + describe(ev.reason)));
+
   // ---------- dźwięk ----------
   function beep(freq, ms) {
     try {
@@ -50,20 +67,42 @@
       if (r && self.pending && self.pending.op === r.op) { const p = self.pending; self.pending = null; clearTimeout(p.to); p.resolve(r); }
     }
     function handleData(ev) { if (self.onData) self.onData(C.parseTreadmillData(new Uint8Array(ev.target.value.buffer))); }
+    const UUID = n => '0000' + n.toString(16).padStart(4, '0') + '-0000-1000-8000-00805f9b34fb';
+    async function stage(name, fn) {
+      dbg('etap: ' + name);
+      try { const r = await fn(); dbg('ok: ' + name); return r; }
+      catch (e) { const err = new Error(name + ' -> ' + describe(e)); err.stage = name; throw err; }
+    }
     async function attach() {
-      const server = await self.dev.gatt.connect();
-      const svc = await server.getPrimaryService(FTMS);
-      self.cp = await svc.getCharacteristic(CP);
-      const data = await svc.getCharacteristic(TM_DATA);
-      self.cp.addEventListener('characteristicvaluechanged', handleCP);
-      data.addEventListener('characteristicvaluechanged', handleData);
-      await self.cp.startNotifications();
-      await data.startNotifications();
+      let lastErr;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          if (attempt > 1) { dbg('ponowna próba ' + attempt); await new Promise(r => setTimeout(r, 1500)); }
+          const server = await stage('gatt.connect', () => self.dev.gatt.connect());
+          const svc = await stage('getPrimaryService FTMS', () => server.getPrimaryService(UUID(FTMS)));
+          self.cp = await stage('characteristic Control Point', () => svc.getCharacteristic(UUID(CP)));
+          const data = await stage('characteristic Treadmill Data', () => svc.getCharacteristic(UUID(TM_DATA)));
+          self.cp.addEventListener('characteristicvaluechanged', handleCP);
+          data.addEventListener('characteristicvaluechanged', handleData);
+          await stage('startNotifications Control Point', () => self.cp.startNotifications());
+          await stage('startNotifications Treadmill Data', () => data.startNotifications());
+          return;
+        } catch (e) { lastErr = e; try { self.dev.gatt.disconnect(); } catch (x) {} }
+      }
+      throw lastErr;
     }
     self.connect = async function () {
-      self.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [FTMS] });
+      dbg('Bluefy: navigator.bluetooth=' + !!navigator.bluetooth);
+      try {
+        self.dev = await stage('requestDevice (wszystkie urządzenia)', () => navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [UUID(FTMS)] }));
+      } catch (e) {
+        if (/NotFound|cancel|Cancel/i.test(String(e.message))) throw e;
+        dbg('próba z filtrem usługi FTMS');
+        self.dev = await stage('requestDevice (filtr FTMS)', () => navigator.bluetooth.requestDevice({ filters: [{ services: [UUID(FTMS)] }] }));
+      }
       self.name = self.dev.name || 'bieżnia';
-      self.dev.addEventListener('gattserverdisconnected', () => { if (self.onDisc) self.onDisc(); });
+      dbg('wybrano: ' + self.name);
+      self.dev.addEventListener('gattserverdisconnected', () => { dbg('zdarzenie: gattserverdisconnected'); if (self.onDisc) self.onDisc(); });
       await attach();
     };
     self.reconnect = async function () { await attach(); };
@@ -161,7 +200,7 @@
     if (!navigator.bluetooth) { showAlarm('Ta przeglądarka nie obsługuje Web Bluetooth. Użyj Bluefy (iPhone) lub Chrome.', 8000); return; }
     S.sim = false; S.transport = BleTransport();
     try { setConn('łączenie…'); await S.transport.connect(); afterConnected('połączono: ' + S.transport.name, 'ok'); }
-    catch (e) { setConn('rozłączono'); showAlarm('Nie udało się połączyć: ' + e.message, 8000); }
+    catch (e) { setConn('rozłączono'); showAlarm('Nie udało się połączyć: ' + describe(e), 0); dbg('KONIEC: ' + describe(e)); }
   };
   $('bSim').onclick = async () => {
     initAudio(); S.sim = true; S.transport = SimTransport(); await S.transport.connect();
@@ -331,6 +370,8 @@
     $('logText').style.display = 'block'; $('logText').value = csv;
     try { await navigator.clipboard.writeText(csv); showAlarm('Skopiowano log do schowka.', 2500); } catch (e) { $('logText').select(); }
   };
+  $('bDbg').onclick = async () => { const t = $('dbg').textContent; try { await navigator.clipboard.writeText(t); showAlarm('Skopiowano diagnostykę.', 2500); } catch (e) { showAlarm('Nie udało się skopiować, zaznacz tekst ręcznie.', 3000); } };
+  dbg('aplikacja ' + VERSION + ', przeglądarka: ' + navigator.userAgent);
   showLogInfo();
   window.__S = S; // do testów
 })();
