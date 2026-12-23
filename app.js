@@ -25,7 +25,7 @@
   } catch (e) {}
 
   // ---------- diagnostyka ----------
-  const VERSION = 'v7';
+  const VERSION = 'v8';
   function describe(e) {
     if (e === undefined || e === null) return 'nieznany błąd (brak szczegółów)';
     if (typeof e === 'string') return e;
@@ -104,17 +104,36 @@
     }
     self.connect = async function () {
       dbg('Bluefy: navigator.bluetooth=' + !!navigator.bluetooth);
+      self.dev = null;
+      const savedId = localStorage.getItem('devId');
+      // 1) bez listy: urządzenie wybrane wcześniej (getDevices)
+      if (navigator.bluetooth.getDevices) {
+        try {
+          const devs = await stage('getDevices', () => navigator.bluetooth.getDevices());
+          dbg('znane urządzenia: ' + devs.map(d => d.name + '/' + d.id).join(', '));
+          self.dev = devs.find(d => d.id === savedId) || devs.find(d => /JFTMParagon/i.test(d.name || '')) || null;
+          if (self.dev) { self.name = self.dev.name || 'bieżnia'; self.dev.addEventListener('gattserverdisconnected', () => { dbg('zdarzenie: gattserverdisconnected'); if (self.onDisc) self.onDisc(); }); try { await attach(); try { localStorage.setItem('devId', self.dev.id); } catch (x) {} return; } catch (e) { dbg('połączenie z zapamiętaną bieżnią nie wyszło: ' + describe(e)); self.dev = null; } }
+        } catch (e) { dbg('getDevices niedostępne: ' + describe(e)); }
+      } else dbg('getDevices niedostępne w tej przeglądarce');
+      // 2) lista zawężona do bieżni (jedna pozycja), potem pełna lista
       try {
-        self.dev = await stage('requestDevice (wszystkie urządzenia)', () => navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [UUID(FTMS)] }));
+        self.dev = await stage('requestDevice (nazwa JFTMParagon)', () => navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'JFTMParagon' }], optionalServices: [UUID(FTMS)] }));
       } catch (e) {
-        if (/NotFound|cancel|Cancel/i.test(String(e.message))) throw e;
-        dbg('próba z filtrem usługi FTMS');
-        self.dev = await stage('requestDevice (filtr FTMS)', () => navigator.bluetooth.requestDevice({ filters: [{ services: [UUID(FTMS)] }] }));
+        if (/cancel|Cancel/i.test(String(e.message))) throw e;
+        dbg('próba z pełną listą');
+        try {
+          self.dev = await stage('requestDevice (wszystkie urządzenia)', () => navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [UUID(FTMS)] }));
+        } catch (e2) {
+          if (/NotFound|cancel|Cancel/i.test(String(e2.message))) throw e2;
+          dbg('próba z filtrem usługi FTMS');
+          self.dev = await stage('requestDevice (filtr FTMS)', () => navigator.bluetooth.requestDevice({ filters: [{ services: [UUID(FTMS)] }] }));
+        }
       }
       self.name = self.dev.name || 'bieżnia';
       dbg('wybrano: ' + self.name);
       self.dev.addEventListener('gattserverdisconnected', () => { dbg('zdarzenie: gattserverdisconnected'); if (self.onDisc) self.onDisc(); });
       await attach();
+      try { localStorage.setItem('devId', self.dev.id); } catch (x) {}
     };
     self.reconnect = async function () { await attach(); };
     self.write = function (bytes, wait) {
