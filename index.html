@@ -29,15 +29,45 @@
   tr.cur td { background:#2f3d12; }
   .err { color:#ff8a8f; white-space:pre-wrap; font-size:13px; }
   .warn { color:var(--amb); font-size:13px; }
-  #alarm { position:sticky; top:0; z-index:5; background:var(--red); color:#fff; padding:12px; border-radius:10px; margin-bottom:10px; font-weight:700; }
+  #alarm { position:sticky; top:0; z-index:40; background:var(--red); color:#fff; padding:12px; border-radius:10px; margin-bottom:10px; font-weight:700; }
   #cnt { font-size:22px; color:var(--acc); font-weight:700; min-height:30px; }
-  #stopbar { position:fixed; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, var(--bg) 30%); }
+  #stopbar { z-index:30; position:fixed; left:0; right:0; bottom:0; padding:10px 10px calc(10px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, var(--bg) 30%); }
   #stopbar button { width:100%; background:var(--red); font-size:22px; font-weight:800; min-height:64px; }
   small { color:var(--dim); }
+
+  /* widok treningu (pełny ekran, bez przewijania) */
+  #viewRun { position:fixed; inset:0; z-index:20; background:var(--bg); display:flex; flex-direction:column; gap:8px; padding:10px 10px calc(84px + env(safe-area-inset-bottom)); overflow:hidden; }
+  #viewRun[hidden] { display:none; }
+  .rcard { background:var(--card); border-radius:14px; padding:10px 12px; }
+  #rStep { display:flex; justify-content:space-between; align-items:flex-end; }
+  #rLabel { font-size:34px; font-weight:800; line-height:1.05; }
+  #rRound { font-size:15px; color:var(--dim); }
+  #rRem { font-size:68px; font-weight:800; line-height:1; font-variant-numeric:tabular-nums; color:var(--acc); }
+  #rStepBar, #rTotBar { height:10px; background:#0c1014; border-radius:6px; overflow:hidden; margin-top:8px; }
+  #rStepBar > div, #rTotBar > div { height:100%; background:var(--acc); width:0; }
+  #rTotBar > div { background:#5aa9e6; }
+  .rgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .rbig { font-size:72px; font-weight:800; line-height:1; font-variant-numeric:tabular-nums; }
+  .rbig small { font-size:22px; font-weight:600; }
+  .rsub { font-size:15px; color:var(--dim); margin-top:4px; font-variant-numeric:tabular-nums; }
+  .rsub b { color:var(--txt); }
+  #rNext { display:flex; justify-content:space-between; align-items:center; font-size:20px; }
+  #rNext .nx { font-weight:700; }
+  #rGraph { position:relative; height:84px; background:#0c1014; border-radius:10px; overflow:hidden; }
+  #rGraph .seg { position:absolute; bottom:0; border-right:1px solid #0c1014; opacity:.85; }
+  #rGraph .mark { position:absolute; top:0; bottom:0; width:3px; background:#fff; }
+  #rGraph .seg.cur { opacity:1; outline:2px solid #fff; outline-offset:-2px; }
+  .rgrid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+  .rmid { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }
+  #rAdj button { padding:8px 4px; min-height:40px; font-size:15px; }
+  #rCnt { position:absolute; left:10px; right:10px; top:10px; z-index:3; background:var(--acc); color:#10200a; border-radius:14px; padding:14px; font-size:26px; font-weight:800; text-align:center; }
+  #rCnt:empty { display:none; }
+  #progSel { width:100%; font:inherit; padding:10px; background:#0c1014; color:var(--txt); border:1px solid #2b3640; border-radius:8px; }
+  details > summary { color:var(--dim); font-size:13px; margin-top:8px; }
 </style>
 </head>
 <body>
-<h1>Bieżnia FTMS <small>v8</small> <span id="conn" class="pill">rozłączono</span></h1>
+<h1>Bieżnia FTMS <small>v9</small> <span id="conn" class="pill">rozłączono</span></h1>
 <div id="alarm" hidden></div>
 
 <section>
@@ -51,24 +81,12 @@
 </section>
 
 <section>
-  <h2>Na żywo</h2>
-  <div class="grid">
-    <div class="tile"><div class="lbl">Prędkość (bieżnia)</div><div class="big" id="vSpeed">–</div><div class="lbl" id="vPace">&nbsp;</div></div>
-    <div class="tile"><div class="lbl">Nachylenie (bieżnia)</div><div class="big" id="vIncl">–</div><div class="lbl" id="vTarget">cel: –</div></div>
-    <div class="tile"><div class="lbl">Dystans (bieżnia)</div><div class="big" id="vDist">–</div></div>
-    <div class="tile"><div class="lbl">Czas programu</div><div class="big" id="vTime">0:00</div><div class="lbl" id="vTotal">&nbsp;</div></div>
-  </div>
-  <div id="cnt"></div>
-  <div id="vStep" class="lbl">&nbsp;</div>
-</section>
-
-<section>
   <h2>Program</h2>
-  <textarea id="progText" spellcheck="false" placeholder="Wklej program lub wczytaj plik .txt&#10;&#10;name: Test&#10;warmup 5:00 8.0 1.0&#10;repeat 3&#10;  up 3:00 9.5 9.0&#10;  rec 2:00 8.0 1.0&#10;end&#10;cooldown 5:00 8.0 0.0"></textarea>
+  <select id="progSel"><option value="">(brak programów: wczytaj pliki)</option></select>
   <div class="row">
-    <input id="file" type="file" accept=".txt,text/plain" style="display:none">
-    <button id="bFile">Wczytaj plik</button>
-    <button id="bParse">Sprawdź program</button>
+    <input id="file" type="file" accept=".txt,text/plain" multiple style="display:none">
+    <button id="bFile">Wczytaj pliki (można kilka)</button>
+    <button id="bClearLib">Wyczyść listę</button>
   </div>
   <div id="progErr" class="err"></div>
   <div id="progWarn" class="warn"></div>
@@ -76,14 +94,17 @@
   <div class="row">
     <button id="bStart" class="primary" disabled>START programu</button>
   </div>
-  <div class="row">
-    <button id="bM1">Zegar −1 s</button><button id="bP1">Zegar +1 s</button>
-  </div>
-  <small>Zegar ±1 s przesuwa program względem zegarka, jeśli kroki się rozjadą. Start programu: 5 s odliczania, potem bieżnia rusza i program idzie sam.</small>
+  <small>Domyślnie wybierany jest program z dzisiejszą datą w nazwie pliku (RRRR-MM-DD-nazwa.txt), a gdy go nie ma, najbliższy przyszły. Start programu: 5 s odliczania, taśma rusza, potem 4 s na wejście. Wciśnij Start na zegarku, gdy pas ruszy.</small>
+  <details>
+    <summary>Edycja tekstu programu</summary>
+    <textarea id="progText" spellcheck="false" placeholder="name: Test&#10;warmup 5:00 8.0 1.0&#10;repeat 3&#10;  up 3:00 9.5 9.0&#10;  rec 2:00 8.0 1.0&#10;end&#10;cooldown 5:00 8.0 0.0"></textarea>
+    <div class="row"><button id="bParse">Sprawdź program</button></div>
+  </details>
 </section>
 
 <section>
   <h2>Ręcznie</h2>
+  <div id="mLive" class="lbl" style="font-size:15px;margin-bottom:6px">bieżnia: –</div>
   <div class="lbl">Prędkość (km/h)</div>
   <div class="row"><button data-s="-0.5">−0,5</button><button data-s="-0.1">−0,1</button><button data-s="0.1">+0,1</button><button data-s="0.5">+0,5</button></div>
   <div class="lbl" style="margin-top:8px">Nachylenie (%)</div>
@@ -112,9 +133,34 @@
   <div class="row"><button id="bDbgSave">Zapisz diagnostykę (plik)</button><button id="bDbg">Kopiuj</button></div>
 </section>
 
+<div id="viewRun" hidden>
+  <div id="rCnt"></div>
+  <div class="rcard">
+    <div id="rStep"><div><div id="rLabel">–</div><div id="rRound"></div></div><div id="rRem">0:00</div></div>
+    <div id="rStepBar"><div id="rStepFill"></div></div>
+  </div>
+  <div class="rgrid">
+    <div class="rcard"><div class="lbl">PRĘDKOŚĆ km/h (cel)</div><div class="rbig" id="rSpeedT">–</div><div class="rsub">bieżnia: <b id="rSpeedA">–</b> · <b id="rPace">–</b> /km</div></div>
+    <div class="rcard"><div class="lbl">NACHYLENIE % (cel)</div><div class="rbig" id="rInclT">–</div><div class="rsub">bieżnia: <b id="rInclA">–</b></div></div>
+  </div>
+  <div class="rcard" id="rNext"><div><div class="lbl">NASTĘPNY KROK</div><div class="nx" id="rNextTxt">–</div></div><div id="rNextIn" class="rmid">–</div></div>
+  <div id="rGraph"></div>
+  <div class="rgrid3">
+    <div class="rcard"><div class="lbl">Czas</div><div class="rmid" id="rTime">0:00</div><div class="rsub" id="rTotal">&nbsp;</div></div>
+    <div class="rcard"><div class="lbl">Dystans (bieżnia)</div><div class="rmid" id="rDist">–</div></div>
+    <div class="rcard"><div class="lbl">Krok</div><div class="rmid" id="rIdx">–</div></div>
+  </div>
+  <div id="rTotBar"><div id="rTotFill"></div></div>
+  <div id="rAdj" class="row" style="margin-top:0">
+    <button data-s="-0.5">−0,5</button><button data-s="0.5">+0,5</button>
+    <button data-i="-1">−1%</button><button data-i="1">+1%</button>
+    <button id="bM1">−1 s</button><button id="bP1">+1 s</button>
+  </div>
+</div>
+
 <div id="stopbar"><button id="bStop">STOP TAŚMY</button></div>
 
-<script src="core.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="core.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

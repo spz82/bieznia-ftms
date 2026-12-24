@@ -53,4 +53,14 @@ const r2 = C.parseTreadmillData(d2);
 assert.deepStrictEqual([r2.speed, r2.incline, r2.hr, r2.elapsed], [9.5, -1.5, 150, 300]);
 assert.strictEqual(C.fmtTime(125), '2:05');
 assert.strictEqual(C.kmhToPace(9.5), '6:19');
+// biblioteka programów
+assert.strictEqual(C.dateFromName('2026-12-28-rozruch.txt'), '2026-12-28');
+assert.strictEqual(C.dateFromName('rozruch.txt'), null);
+const lib = [{ id: 'a', date: '2026-12-24' }, { id: 'b', date: '2026-12-28' }, { id: 'c', date: '2027-01-01' }, { id: 'n', date: null }];
+assert.strictEqual(C.pickProgram(lib, '2026-12-28').id, 'b');
+assert.strictEqual(C.pickProgram(lib, '2026-12-29').id, 'c');
+assert.strictEqual(C.pickProgram(lib, '2027-02-01').id, 'c');
+assert.strictEqual(C.pickProgram([{ id: 'n', date: null }], '2026-12-28').id, 'n');
+assert.strictEqual(C.pickProgram([], '2026-12-28'), null);
+assert.strictEqual(C.localYmd(new Date(2027, 0, 5)), '2027-01-05');
 console.log('OK: wszystkie testy przeszły');

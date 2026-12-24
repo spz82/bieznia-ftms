@@ -152,5 +152,25 @@
   }
   function kmhToPace(kmh) { if (!kmh) return '-'; const sec = 3600 / kmh; return Math.floor(sec / 60) + ':' + String(Math.round(sec % 60)).padStart(2, '0'); }
 
-  return { DEFAULT_LIMITS, DEVICE_MAX, parseProgram, validateProgram, stepAt, cmdRequestControl, cmdStart, cmdStop, cmdPause, cmdSpeed, cmdIncline, parseControlResponse, parseTreadmillData, toCSV, hex, fmtTime, kmhToPace };
+  // Data z początku nazwy pliku: "2026-12-28-rozruch.txt" -> "2026-12-28" (inaczej null).
+  function dateFromName(name) {
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(name).split('/').pop());
+    return m ? m[1] : null;
+  }
+  function localYmd(d) {
+    d = d || new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  // Wybór programu z biblioteki (lista {date, ...}): dzisiejszy, inaczej najbliższy przyszły, inaczej najnowszy, inaczej null.
+  function pickProgram(lib, ymd) {
+    const dated = lib.filter(x => x.date).sort((a, b) => a.date.localeCompare(b.date));
+    const today = dated.filter(x => x.date === ymd);
+    if (today.length) return today[0];
+    const up = dated.filter(x => x.date > ymd);
+    if (up.length) return up[0];
+    if (dated.length) return dated[dated.length - 1];
+    return lib.length ? lib[lib.length - 1] : null;
+  }
+
+  return { dateFromName, localYmd, pickProgram, DEFAULT_LIMITS, DEVICE_MAX, parseProgram, validateProgram, stepAt, cmdRequestControl, cmdStart, cmdStop, cmdPause, cmdSpeed, cmdIncline, parseControlResponse, parseTreadmillData, toCSV, hex, fmtTime, kmhToPace };
 });
